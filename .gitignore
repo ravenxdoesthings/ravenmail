@@ -8,3 +8,13 @@ node_modules
 !.env.example
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# server
+/server/target/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/web/build/
+/web/.svelte-kit/
+/web/node_modules/
