@@ -10,6 +10,8 @@ pub struct Config {
     pub db_path: PathBuf,
     pub web_dir: PathBuf,
     pub poll_secs: u64,
+    pub ui_password: String,
+    pub cookie_secure: bool,
 }
 
 impl Config {
@@ -26,6 +28,9 @@ impl Config {
             db_path: or("RAVENMAIL_DB", "ravenmail.db").into(),
             web_dir: or("RAVENMAIL_WEB_DIR", "../web/build").into(),
             poll_secs: or("RAVENMAIL_POLL_SECS", "60").parse().context("bad poll secs")?,
+            ui_password: var("RAVENMAIL_UI_PASSWORD")?,
+            // Set to 1 when served over HTTPS (e.g. behind `tailscale serve`).
+            cookie_secure: or("RAVENMAIL_COOKIE_SECURE", "0") == "1",
         })
     }
 }

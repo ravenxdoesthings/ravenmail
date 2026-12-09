@@ -1,156 +1,152 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { onMount } from "svelte";
 
-  let name = $state("");
-  let greetMsg = $state("");
+  type Summary = { uid: number; subject: string; from: string; date: number; seen: boolean };
+  type Full = Summary & { text: string | null; html: string | null };
 
-  async function greet(event: Event) {
-    event.preventDefault();
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    greetMsg = await invoke("greet", { name });
+  let authed: boolean | null = $state(null);
+  let password = $state("");
+  let loginError = $state("");
+  let messages: Summary[] = $state([]);
+  let current: Full | null = $state(null);
+  let loadImages = $state(false);
+  let loading = $state(false);
+
+  async function api(path: string, init?: RequestInit) {
+    const r = await fetch(path, init);
+    if (r.status === 401) authed = false;
+    return r;
   }
+
+  async function refresh() {
+    const r = await api("/api/messages?limit=100");
+    if (r.ok) messages = await r.json();
+  }
+
+  async function login(e: Event) {
+    e.preventDefault();
+    loginError = "";
+    const r = await fetch("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    if (r.ok) {
+      password = "";
+      authed = true;
+      await refresh();
+    } else {
+      loginError = "Wrong password";
+    }
+  }
+
+  async function logout() {
+    await fetch("/api/logout", { method: "POST" });
+    authed = false;
+    messages = [];
+    current = null;
+  }
+
+  async function open(m: Summary) {
+    loading = true;
+    loadImages = false;
+    const r = await api(`/api/messages/${m.uid}`);
+    if (r.ok) current = await r.json();
+    loading = false;
+  }
+
+  // Remote content (images, fonts, etc.) is blocked unless the user opts in;
+  // scripts and forms never run (sandbox without allow-scripts).
+  function frameDoc(html: string, images: boolean): string {
+    const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src data:${images ? " https: http:" : ""}`;
+    return `<meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">${html}`;
+  }
+
+  const fmt = (ts: number) =>
+    ts ? new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+
+  onMount(async () => {
+    const r = await fetch("/api/me");
+    authed = r.ok;
+    if (authed) {
+      await refresh();
+      setInterval(refresh, 30_000);
+    }
+  });
 </script>
 
-<main class="container">
-  <h1>Welcome to Tauri + Svelte</h1>
-
-  <div class="row">
-    <a href="https://vite.dev" target="_blank">
-      <img src="/vite.svg" class="logo vite" alt="Vite Logo" />
-    </a>
-    <a href="https://tauri.app" target="_blank">
-      <img src="/tauri.svg" class="logo tauri" alt="Tauri Logo" />
-    </a>
-    <a href="https://svelte.dev" target="_blank">
-      <img src="/svelte.svg" class="logo svelte-kit" alt="SvelteKit Logo" />
-    </a>
-  </div>
-  <p>Click on the Tauri, Vite, and SvelteKit logos to learn more.</p>
-
-  <form class="row" onsubmit={greet}>
-    <input id="greet-input" placeholder="Enter a name..." bind:value={name} />
-    <button type="submit">Greet</button>
+{#if authed === null}
+  <p class="center">Loading…</p>
+{:else if !authed}
+  <form class="login" onsubmit={login}>
+    <h1>Ravenmail</h1>
+    <input type="password" placeholder="Password" bind:value={password} autocomplete="current-password" />
+    <button type="submit">Sign in</button>
+    {#if loginError}<p class="err">{loginError}</p>{/if}
   </form>
-  <p>{greetMsg}</p>
-</main>
+{:else}
+  <div class="app">
+    <aside>
+      <header>
+        <strong>Inbox</strong>
+        <button class="link" onclick={logout}>Sign out</button>
+      </header>
+      <ul>
+        {#each messages as m (m.uid)}
+          <li>
+            <button class:unread={!m.seen} class:active={current?.uid === m.uid} onclick={() => open(m)}>
+              <span class="from">{m.from}</span>
+              <span class="date">{fmt(m.date)}</span>
+              <span class="subj">{m.subject}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    </aside>
+    <main>
+      {#if loading}
+        <p class="center">Loading…</p>
+      {:else if current}
+        <h2>{current.subject}</h2>
+        <p class="meta">{current.from} · {fmt(current.date)}</p>
+        {#if current.html}
+          {#if !loadImages}
+            <p class="notice">Remote images are blocked. <button class="link" onclick={() => (loadImages = true)}>Load images</button></p>
+          {/if}
+          <iframe title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={frameDoc(current.html, loadImages)}></iframe>
+        {:else}
+          <pre>{current.text ?? "(empty message)"}</pre>
+        {/if}
+      {:else}
+        <p class="center">Select a message</p>
+      {/if}
+    </main>
+  </div>
+{/if}
 
 <style>
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
-}
-
-.logo.svelte-kit:hover {
-  filter: drop-shadow(0 0 2em #ff3e00);
-}
-
-:root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
-}
-
-.container {
-  margin: 0;
-  padding-top: 10vh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  text-align: center;
-}
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
-}
-
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
-}
-
-.row {
-  display: flex;
-  justify-content: center;
-}
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
-}
-
-button {
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: #396cd8;
-}
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
-}
-
-input,
-button {
-  outline: none;
-}
-
-#greet-input {
-  margin-right: 5px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
-  }
-
-  a:hover {
-    color: #24c8db;
-  }
-
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
-  }
-  button:active {
-    background-color: #0f0f0f69;
-  }
-}
-
+  :global(body) { margin: 0; font: 15px system-ui, sans-serif; color: #1a1a1a; background: #fff; }
+  @media (prefers-color-scheme: dark) { :global(body) { color: #e6e6e6; background: #16161a; } }
+  .center { text-align: center; margin-top: 3rem; opacity: 0.6; }
+  .login { max-width: 280px; margin: 20vh auto; display: flex; flex-direction: column; gap: 0.6rem; }
+  .err { color: #d33; margin: 0; }
+  input, button { font: inherit; padding: 0.5rem 0.7rem; }
+  .app { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; height: 100vh; }
+  aside { border-right: 1px solid #8884; overflow-y: auto; }
+  aside header { display: flex; justify-content: space-between; align-items: center; padding: 0.7rem 1rem; position: sticky; top: 0; background: inherit; border-bottom: 1px solid #8884; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li button { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.5rem; width: 100%; padding: 0.6rem 1rem; cursor: pointer; border-bottom: 1px solid #8882; }
+  li button:hover, li button.active { background: #8882; }
+  li button.unread .from, li button.unread .subj { font-weight: 700; }
+  .from, .subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .date { font-size: 0.8em; opacity: 0.6; }
+  .subj { grid-column: 1 / -1; opacity: 0.85; }
+  main { display: flex; flex-direction: column; padding: 1rem 1.5rem; overflow: hidden; }
+  h2 { margin: 0 0 0.2rem; }
+  .meta { margin: 0 0 0.8rem; opacity: 0.65; }
+  .notice { background: #8882; padding: 0.4rem 0.7rem; border-radius: 4px; margin: 0 0 0.6rem; }
+  iframe { flex: 1; border: 1px solid #8884; background: #fff; border-radius: 4px; }
+  pre { white-space: pre-wrap; font: inherit; overflow: auto; }
+  .link { all: unset; color: #3b82f6; cursor: pointer; text-decoration: underline; }
+  @media (max-width: 700px) { .app { grid-template-columns: 1fr; } main { display: none; } }
 </style>

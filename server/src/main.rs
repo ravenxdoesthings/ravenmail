@@ -1,3 +1,4 @@
+mod auth;
 mod config;
 mod imap;
 mod store;
@@ -7,7 +8,8 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::get,
+    middleware,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -36,11 +38,18 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let index = cfg.web_dir.join("index.html");
-    let app = Router::new()
+    let state = AppState { cfg: cfg.clone(), store };
+    let protected = Router::new()
+        .route("/api/me", get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/messages", get(list))
         .route("/api/messages/{uid}", get(message))
+        .route_layer(middleware::from_fn_with_state(state.clone(), auth::require));
+    let app = Router::new()
+        .route("/api/login", post(auth::login))
+        .route("/api/logout", post(auth::logout))
+        .merge(protected)
         .fallback_service(ServeDir::new(&cfg.web_dir).fallback(ServeFile::new(index)))
-        .with_state(AppState { cfg: cfg.clone(), store });
+        .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
     tracing::info!("listening on http://{}", cfg.listen);

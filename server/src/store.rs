@@ -30,6 +30,10 @@ impl Store {
                 uid INTEGER PRIMARY KEY,
                 text TEXT,
                 html TEXT
+             );
+             CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                expires INTEGER NOT NULL
              );",
         )?;
         Ok(Self(Mutex::new(conn)))
@@ -93,4 +97,28 @@ impl Store {
         c.execute("INSERT OR REPLACE INTO bodies (uid, text, html) VALUES (?,?,?)", params![uid, text, html])?;
         Ok(())
     }
+
+    pub fn create_session(&self, token: &str, expires: i64) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("DELETE FROM sessions WHERE expires < ?", [now()])?;
+        c.execute("INSERT INTO sessions (token, expires) VALUES (?, ?)", params![token, expires])?;
+        Ok(())
+    }
+
+    pub fn session_valid(&self, token: &str) -> Result<bool> {
+        let c = self.0.lock().unwrap();
+        let exp: Option<i64> =
+            c.query_row("SELECT expires FROM sessions WHERE token = ?", [token], |r| r.get(0)).optional()?;
+        Ok(exp.is_some_and(|e| e > now()))
+    }
+
+    pub fn delete_session(&self, token: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("DELETE FROM sessions WHERE token = ?", [token])?;
+        Ok(())
+    }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
