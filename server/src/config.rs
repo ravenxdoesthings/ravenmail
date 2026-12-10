@@ -12,6 +12,7 @@ pub struct Config {
     pub poll_secs: u64,
     pub ui_password: String,
     pub cookie_secure: bool,
+    pub vapid_subject: String,
 }
 
 impl Config {
@@ -30,6 +31,9 @@ impl Config {
             poll_secs: or("RAVENMAIL_POLL_SECS", "60").parse().context("bad poll secs")?,
             ui_password: var("RAVENMAIL_UI_PASSWORD")?,
             // Set to 1 when served over HTTPS (e.g. behind `tailscale serve`).
+            // Sent to the browser vendor's push service inside the VAPID token, so it
+            // deliberately does not default to your mail address.
+            vapid_subject: or("RAVENMAIL_VAPID_SUBJECT", "mailto:ravenmail@example.com"),
             cookie_secure: or("RAVENMAIL_COOKIE_SECURE", "0") == "1",
         })
     }

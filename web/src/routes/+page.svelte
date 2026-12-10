@@ -11,6 +11,7 @@
   let current: Full | null = $state(null);
   let loadImages = $state(false);
   let loading = $state(false);
+  let pushState: "unknown" | "unsupported" | "off" | "on" | "denied" = $state("unknown");
 
   async function api(path: string, init?: RequestInit) {
     const r = await fetch(path, init);
@@ -34,6 +35,7 @@
     if (r.ok) {
       password = "";
       authed = true;
+      initPush();
       await refresh();
     } else {
       loginError = "Wrong password";
@@ -62,6 +64,71 @@
     return `<meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">${html}`;
   }
 
+  function keyToBytes(b64url: string): Uint8Array<ArrayBuffer> {
+    const b64 = (b64url + "=".repeat((4 - (b64url.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+    return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  }
+
+  async function initPush() {
+    // Push needs a secure context (HTTPS or localhost) plus service worker support.
+    if (!window.isSecureContext || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+      pushState = "unsupported";
+      return;
+    }
+    const reg = await navigator.serviceWorker.register("/sw.js");
+    if (Notification.permission === "denied") {
+      pushState = "denied";
+      return;
+    }
+    pushState = (await reg.pushManager.getSubscription()) ? "on" : "off";
+  }
+
+  async function enablePush() {
+    // requestPermission must run straight from the click for Firefox to allow the prompt.
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {
+      pushState = "denied";
+      return;
+    }
+    const reg = await navigator.serviceWorker.ready;
+    const { key } = await (await api("/api/push/key")).json();
+    // A stale subscription (e.g. after the server's keys were reset) would make subscribe() throw.
+    await (await reg.pushManager.getSubscription())?.unsubscribe();
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyToBytes(key) });
+    const r = await api("/api/push/subscribe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(sub),
+    });
+    pushState = r.ok ? "on" : "off";
+  }
+
+  async function disablePush() {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      await api("/api/push/unsubscribe", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      });
+      await sub.unsubscribe();
+    }
+    pushState = "off";
+  }
+
+  let testResult = $state("");
+  async function testPush() {
+    testResult = "Sending…";
+    const r = await api("/api/push/test", { method: "POST" });
+    if (!r.ok) {
+      testResult = `Request failed (${r.status})`;
+      return;
+    }
+    const { sent, errors } = await r.json();
+    testResult = errors.length ? `Sent ${sent}, failed: ${errors.join("; ")}` : sent ? `Sent ${sent}` : "No subscriptions saved on the server";
+  }
+
   const fmt = (ts: number) =>
     ts ? new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
 
@@ -69,6 +136,7 @@
     const r = await fetch("/api/me");
     authed = r.ok;
     if (authed) {
+      initPush();
       await refresh();
       setInterval(refresh, 30_000);
     }
@@ -91,6 +159,20 @@
         <strong>Inbox</strong>
         <button class="link" onclick={logout}>Sign out</button>
       </header>
+      <div class="push">
+        {#if pushState === "off"}
+          <button onclick={enablePush}>Enable notifications</button>
+        {:else if pushState === "on"}
+          <span>Notifications on</span>
+          <button class="link" onclick={testPush}>Test</button>
+          <button class="link" onclick={disablePush}>Turn off</button>
+          {#if testResult}<span class="result">{testResult}</span>{/if}
+        {:else if pushState === "denied"}
+          <span>Notifications blocked in browser settings</span>
+        {:else if pushState === "unsupported"}
+          <span>Notifications need HTTPS</span>
+        {/if}
+      </div>
       <ul>
         {#each messages as m (m.uid)}
           <li>
@@ -134,6 +216,10 @@
   .app { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; height: 100vh; }
   aside { border-right: 1px solid #8884; overflow-y: auto; }
   aside header { display: flex; justify-content: space-between; align-items: center; padding: 0.7rem 1rem; position: sticky; top: 0; background: inherit; border-bottom: 1px solid #8884; }
+  .push { display: flex; gap: 0.7rem; align-items: center; padding: 0.5rem 1rem; font-size: 0.85em; border-bottom: 1px solid #8884; }
+  .push { flex-wrap: wrap; }
+  .result { flex-basis: 100%; word-break: break-word; opacity: 0.8; }
+  .push:empty { display: none; }
   ul { list-style: none; margin: 0; padding: 0; }
   li button { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.5rem; width: 100%; padding: 0.6rem 1rem; cursor: pointer; border-bottom: 1px solid #8882; }
   li button:hover, li button.active { background: #8882; }

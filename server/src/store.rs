@@ -34,6 +34,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
                 expires INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS push_subscriptions (
+                endpoint TEXT PRIMARY KEY,
+                json TEXT NOT NULL
              );",
         )?;
         Ok(Self(Mutex::new(conn)))
@@ -52,7 +56,7 @@ impl Store {
 
     pub fn reset(&self) -> Result<()> {
         let c = self.0.lock().unwrap();
-        c.execute_batch("DELETE FROM messages; DELETE FROM bodies; DELETE FROM meta;")?;
+        c.execute_batch("DELETE FROM messages; DELETE FROM bodies; DELETE FROM meta WHERE k IN ('last_uid', 'uid_validity');")?;
         Ok(())
     }
 
@@ -96,6 +100,25 @@ impl Store {
         let c = self.0.lock().unwrap();
         c.execute("INSERT OR REPLACE INTO bodies (uid, text, html) VALUES (?,?,?)", params![uid, text, html])?;
         Ok(())
+    }
+
+    pub fn add_subscription(&self, endpoint: &str, json: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("INSERT OR REPLACE INTO push_subscriptions (endpoint, json) VALUES (?, ?)", [endpoint, json])?;
+        Ok(())
+    }
+
+    pub fn remove_subscription(&self, endpoint: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", [endpoint])?;
+        Ok(())
+    }
+
+    pub fn subscriptions(&self) -> Result<Vec<(String, String)>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT endpoint, json FROM push_subscriptions")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn create_session(&self, token: &str, expires: i64) -> Result<()> {
