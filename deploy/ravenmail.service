@@ -1,0 +1,27 @@
+# Ravenmail as a systemd *user* service. See "Run it on boot" in the README.
+#
+#   install -Dm644 deploy/ravenmail.service ~/.config/systemd/user/ravenmail.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ravenmail
+#   loginctl enable-linger "$USER"        # start at boot, without logging in
+[Unit]
+Description=Ravenmail (Gmail reader with Web Push)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Non-secret defaults. %h expands to your home directory.
+Environment=RAVENMAIL_LISTEN=127.0.0.1:8080
+Environment=RAVENMAIL_DB=%h/.local/share/ravenmail/ravenmail.db
+Environment=RAVENMAIL_WEB_DIR=%h/.local/share/ravenmail/web
+Environment=RAVENMAIL_COOKIE_SECURE=1
+# Secrets and overrides (IMAP user/password, UI password, ...). Keep chmod 600.
+EnvironmentFile=%h/.config/ravenmail/env
+ExecStart=%h/.local/bin/ravenmail-server
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
