@@ -2212,6 +2212,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-rustls",
+ "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",

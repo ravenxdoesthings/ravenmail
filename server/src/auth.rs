@@ -63,3 +63,40 @@ pub async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
     }
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie("", 0, s.cfg.cookie_secure))]).into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(cookies: &[&str]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for c in cookies {
+            h.append(header::COOKIE, c.parse().unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn token_is_found_among_other_cookies() {
+        assert_eq!(token_from(&headers(&["a=1; rm_session=abc; b=2"])).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn token_is_found_across_multiple_cookie_headers() {
+        assert_eq!(token_from(&headers(&["a=1", "rm_session=xyz"])).as_deref(), Some("xyz"));
+    }
+
+    #[test]
+    fn missing_or_lookalike_cookie_gives_none() {
+        assert_eq!(token_from(&headers(&[])), None);
+        assert_eq!(token_from(&headers(&["x_rm_session=abc", "rm_session_other=abc"])), None);
+    }
+
+    #[test]
+    fn cookie_has_security_attributes() {
+        let c = cookie("tok", 60, false);
+        assert!(c.contains("HttpOnly") && c.contains("SameSite=Strict") && c.contains("Max-Age=60"));
+        assert!(!c.contains("Secure"));
+        assert!(cookie("tok", 60, true).contains("; Secure"));
+    }
+}

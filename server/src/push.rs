@@ -88,3 +88,58 @@ impl Pusher {
 fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { s.chars().take(max - 1).collect::<String>() + "…" }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn store() -> Arc<Store> {
+        Arc::new(Store::open(Path::new(":memory:")).unwrap())
+    }
+
+    #[test]
+    fn clip_leaves_short_strings_and_truncates_on_char_boundaries() {
+        assert_eq!(clip("hello", 10), "hello");
+        assert_eq!(clip("héllo wörld", 6), "héllo…");
+        assert_eq!(clip("ééééé", 5), "ééééé");
+        assert_eq!(clip("日本語のテキスト", 4).chars().count(), 4);
+    }
+
+    #[test]
+    fn vapid_keys_are_valid_and_persist() {
+        let st = store();
+        let a = Pusher::new(st.clone(), "mailto:x@example.com".into()).unwrap();
+        let raw = B64.decode(&a.public_key).unwrap();
+        assert_eq!(raw.len(), 65, "uncompressed P-256 point");
+        assert_eq!(raw[0], 4);
+
+        let b = Pusher::new(st, "mailto:x@example.com".into()).unwrap();
+        assert_eq!(a.public_key, b.public_key, "keys must be reused, not regenerated");
+    }
+
+    #[test]
+    fn different_stores_get_different_keys() {
+        let a = Pusher::new(store(), "mailto:x@example.com".into()).unwrap();
+        let b = Pusher::new(store(), "mailto:x@example.com".into()).unwrap();
+        assert_ne!(a.public_key, b.public_key);
+    }
+
+    #[tokio::test]
+    async fn notify_without_subscriptions_sends_nothing() {
+        let p = Pusher::new(store(), "mailto:x@example.com".into()).unwrap();
+        let (sent, errors) = p.notify("t", "b", None).await;
+        assert_eq!(sent, 0);
+        assert!(errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn notify_reports_bad_stored_subscription_without_panicking() {
+        let st = store();
+        st.add_subscription("https://push/x", "not json").unwrap();
+        let p = Pusher::new(st, "mailto:x@example.com".into()).unwrap();
+        let (sent, errors) = p.notify("t", "b", None).await;
+        assert_eq!(sent, 0);
+        assert_eq!(errors.len(), 1);
+    }
+}

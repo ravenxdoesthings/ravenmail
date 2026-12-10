@@ -28,10 +28,7 @@ async fn poll_once(cfg: &Config, store: &Store, tx: &broadcast::Sender<Summary>)
     let last_uid: u32 = store.get_meta("last_uid")?.and_then(|v| v.parse().ok()).unwrap_or(0);
 
     let all = imap::all_uids(&mut mb.session).await?;
-    let mut new: Vec<u32> = all.into_iter().filter(|u| *u > last_uid).collect();
-    if first_sync && new.len() > INITIAL_LIMIT {
-        new = new.split_off(new.len() - INITIAL_LIMIT);
-    }
+    let new = select_new(all, last_uid, first_sync, INITIAL_LIMIT);
 
     let summaries = imap::fetch_summaries(&mut mb.session, &new).await?;
     let max = summaries.iter().map(|s| s.uid).max();
@@ -51,4 +48,42 @@ async fn poll_once(cfg: &Config, store: &Store, tx: &broadcast::Sender<Summary>)
     }
     let _ = mb.session.logout().await;
     Ok(())
+}
+
+/// UIDs (ascending input) to fetch: those newer than `last_uid`, and on the very
+/// first sync only the latest `initial_limit` of them.
+fn select_new(all: Vec<u32>, last_uid: u32, first_sync: bool, initial_limit: usize) -> Vec<u32> {
+    let mut new: Vec<u32> = all.into_iter().filter(|u| *u > last_uid).collect();
+    if first_sync && new.len() > initial_limit {
+        new = new.split_off(new.len() - initial_limit);
+    }
+    new
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_new;
+
+    #[test]
+    fn only_newer_uids_are_selected() {
+        assert_eq!(select_new(vec![1, 2, 3, 4], 2, false, 200), vec![3, 4]);
+    }
+
+    #[test]
+    fn nothing_new_gives_empty() {
+        assert!(select_new(vec![1, 2, 3], 3, false, 200).is_empty());
+        assert!(select_new(vec![], 0, true, 200).is_empty());
+    }
+
+    #[test]
+    fn first_sync_keeps_only_the_latest_n() {
+        let all: Vec<u32> = (1..=10).collect();
+        assert_eq!(select_new(all, 0, true, 3), vec![8, 9, 10]);
+    }
+
+    #[test]
+    fn later_syncs_are_not_capped() {
+        let all: Vec<u32> = (1..=10).collect();
+        assert_eq!(select_new(all.clone(), 0, false, 3), all);
+    }
 }

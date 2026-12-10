@@ -1,8 +1,7 @@
-use crate::{config::Config, store::Summary};
+use crate::{config::Config, parse, store::Summary};
 use anyhow::{Context, Result, anyhow};
 use async_imap::Session;
 use futures::TryStreamExt;
-use mail_parser::MessageParser;
 use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream, rustls};
@@ -56,25 +55,8 @@ pub async fn fetch_summaries(s: &mut ImapSession, uids: &[u32]) -> Result<Vec<Su
     for f in fetches {
         let Some(uid) = f.uid else { continue };
         let hdr = f.header().or_else(|| f.body()).unwrap_or_default();
-        let msg = MessageParser::default().parse(hdr);
-        let from = msg
-            .as_ref()
-            .and_then(|m| m.from())
-            .and_then(|a| a.first())
-            .map(|a| match (a.name(), a.address()) {
-                (Some(n), Some(addr)) => format!("{n} <{addr}>"),
-                (None, Some(addr)) => addr.to_string(),
-                (Some(n), None) => n.to_string(),
-                _ => String::new(),
-            })
-            .unwrap_or_default();
-        out.push(Summary {
-            uid,
-            subject: msg.as_ref().and_then(|m| m.subject()).unwrap_or("(no subject)").to_string(),
-            from,
-            date: msg.as_ref().and_then(|m| m.date()).map(|d| d.to_timestamp()).unwrap_or(0),
-            seen: f.flags().any(|fl| matches!(fl, async_imap::types::Flag::Seen)),
-        });
+        let seen = f.flags().any(|fl| matches!(fl, async_imap::types::Flag::Seen));
+        out.push(parse::parse_summary(uid, seen, hdr));
     }
     Ok(out)
 }
@@ -83,8 +65,5 @@ pub async fn fetch_summaries(s: &mut ImapSession, uids: &[u32]) -> Result<Vec<Su
 pub async fn fetch_body(s: &mut ImapSession, uid: u32) -> Result<(Option<String>, Option<String>)> {
     let fetches: Vec<_> = s.uid_fetch(uid.to_string(), "BODY.PEEK[]").await?.try_collect().await?;
     let raw = fetches.iter().find_map(|f| f.body()).context("message has no body")?;
-    let msg = MessageParser::default().parse(raw).context("unparseable message")?;
-    let text = msg.body_text(0).map(|c| c.to_string());
-    let html = msg.body_html(0).map(|c| c.to_string());
-    Ok((text, html))
+    parse::parse_body(raw)
 }

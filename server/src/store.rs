@@ -145,3 +145,109 @@ impl Store {
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        Store::open(Path::new(":memory:")).unwrap()
+    }
+
+    fn msg(uid: u32, seen: bool) -> Summary {
+        Summary { uid, subject: format!("s{uid}"), from: "f".into(), date: uid as i64, seen }
+    }
+
+    #[test]
+    fn meta_roundtrip_and_overwrite() {
+        let s = store();
+        assert_eq!(s.get_meta("k").unwrap(), None);
+        s.set_meta("k", "1").unwrap();
+        s.set_meta("k", "2").unwrap();
+        assert_eq!(s.get_meta("k").unwrap().as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn list_is_newest_uid_first_and_limited() {
+        let s = store();
+        for uid in [3, 1, 2, 5, 4] {
+            s.insert(&msg(uid, false)).unwrap();
+        }
+        let uids: Vec<u32> = s.list(3).unwrap().iter().map(|m| m.uid).collect();
+        assert_eq!(uids, vec![5, 4, 3]);
+    }
+
+    #[test]
+    fn insert_replaces_existing_uid() {
+        let s = store();
+        s.insert(&msg(1, false)).unwrap();
+        s.insert(&msg(1, true)).unwrap();
+        assert_eq!(s.list(10).unwrap().len(), 1);
+        assert!(s.summary(1).unwrap().unwrap().seen);
+        assert!(s.summary(99).unwrap().is_none());
+    }
+
+    #[test]
+    fn body_cache_roundtrip() {
+        let s = store();
+        assert!(s.body(1).unwrap().is_none());
+        s.put_body(1, Some("t"), None).unwrap();
+        assert_eq!(s.body(1).unwrap(), Some((Some("t".to_string()), None)));
+    }
+
+    #[test]
+    fn reset_clears_mail_state_but_keeps_vapid_keys_and_subscriptions() {
+        let s = store();
+        s.insert(&msg(1, false)).unwrap();
+        s.put_body(1, Some("t"), None).unwrap();
+        s.set_meta("last_uid", "1").unwrap();
+        s.set_meta("uid_validity", "9").unwrap();
+        s.set_meta("vapid_private", "priv").unwrap();
+        s.set_meta("vapid_public", "pub").unwrap();
+        s.add_subscription("https://push/x", "{}").unwrap();
+
+        s.reset().unwrap();
+
+        assert!(s.list(10).unwrap().is_empty());
+        assert!(s.body(1).unwrap().is_none());
+        assert_eq!(s.get_meta("last_uid").unwrap(), None);
+        assert_eq!(s.get_meta("uid_validity").unwrap(), None);
+        assert_eq!(s.get_meta("vapid_private").unwrap().as_deref(), Some("priv"));
+        assert_eq!(s.get_meta("vapid_public").unwrap().as_deref(), Some("pub"));
+        assert_eq!(s.subscriptions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sessions_validity_expiry_and_deletion() {
+        let s = store();
+        assert!(!s.session_valid("nope").unwrap());
+        s.create_session("live", now() + 100).unwrap();
+        s.create_session("dead", now() - 100).unwrap();
+        assert!(s.session_valid("live").unwrap());
+        assert!(!s.session_valid("dead").unwrap());
+        s.delete_session("live").unwrap();
+        assert!(!s.session_valid("live").unwrap());
+    }
+
+    #[test]
+    fn creating_a_session_prunes_expired_ones() {
+        let s = store();
+        s.create_session("old", now() - 100).unwrap();
+        s.create_session("new", now() + 100).unwrap();
+        let n: i64 = s.0.lock().unwrap().query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn subscriptions_upsert_and_remove() {
+        let s = store();
+        s.add_subscription("https://push/a", "{\"v\":1}").unwrap();
+        s.add_subscription("https://push/a", "{\"v\":2}").unwrap();
+        s.add_subscription("https://push/b", "{}").unwrap();
+        let subs = s.subscriptions().unwrap();
+        assert_eq!(subs.len(), 2);
+        assert!(subs.contains(&("https://push/a".to_string(), "{\"v\":2}".to_string())));
+        s.remove_subscription("https://push/a").unwrap();
+        assert_eq!(s.subscriptions().unwrap().len(), 1);
+    }
+}
